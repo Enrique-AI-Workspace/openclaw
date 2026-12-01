@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 
 const [packageRoot, sharpModules] = process.argv.slice(2);
@@ -41,6 +42,11 @@ export default { id: '${pluginId}', register(api) {
     respond(true, { format: metadata.format, width: metadata.width, vips: sharp.versions.vips });
   });
 }};`,
+);
+const pluginSharpEntry = createRequire(path.join(pluginRoot, "index.mjs")).resolve("sharp");
+assert.ok(
+  pluginSharpEntry.startsWith(path.join(pluginRoot, "node_modules", "sharp") + path.sep),
+  "Sharp must resolve from the captured plugin's own dependencies",
 );
 const loaderUrl = pathToFileURL(path.join(packageRoot, "dist", "plugins", "loader.js")).href;
 const { loadOpenClawPlugins } = await import(loaderUrl);
@@ -100,8 +106,12 @@ fs.writeFileSync(
     configSchema: { type: "object", properties: {}, additionalProperties: false },
   }),
 );
-const externalSharp = pathToFileURL(path.join(sharpModules, "sharp", "lib", "index.js")).href;
-assert.ok(fs.existsSync(path.join(sharpModules, "sharp", "lib", "index.js")));
+const externalSharpEntry = createRequire(path.join(sharpModules, "sharp", "package.json")).resolve("sharp");
+assert.ok(
+  externalSharpEntry.startsWith(path.join(sharpModules, "sharp") + path.sep),
+  "external Sharp must resolve outside the plugin package",
+);
+const externalSharp = pathToFileURL(externalSharpEntry).href;
 fs.writeFileSync(
   path.join(escapeRoot, "index.mjs"),
   `import sharp from ${JSON.stringify(externalSharp)};
