@@ -465,7 +465,8 @@ into the host package.
 
 After the existing runtime, setup, or executable-discovery checks admit an entry,
 its instance captures imported shared files and dependency modules on demand.
-Relative, absolute, and file-URL imports use captured files; TypeScript dependency
+Package-internal relative imports, absolute imports, and file-URL imports use captured files;
+relative imports may not leave their source package. TypeScript dependency
 entries compile in their own package scope. Metadata and install inspection remain
 confined and do not acquire executable shared inputs.
 

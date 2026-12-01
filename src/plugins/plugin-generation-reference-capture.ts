@@ -3,6 +3,7 @@ import { isBuiltin } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isPathInside } from "../infra/path-guards.js";
+import { createPluginSourceValidationError } from "./plugin-instance-error.js";
 import type { createPluginCaptureResolver } from "./plugin-capture-resolution.js";
 import type { createPluginSourceLinkCapture } from "./plugin-generation-file-capture.js";
 import type { PluginInspectedModule } from "./plugin-generation-source-lookup.js";
@@ -193,6 +194,9 @@ export function createPluginGenerationReferenceCapture({
       return undefined;
     }
     if (module && !isPathInside(boundary, local)) {
+      if (value.startsWith(".")) {
+        throw createPluginSourceValidationError("Plugin relative import leaves its package");
+      }
       if (!conditions || !execute) {
         return null;
       }
@@ -238,6 +242,9 @@ export function createPluginGenerationReferenceCapture({
         !preparedInput &&
         !isPathInside(boundary, realpathPluginSource(input))
       ) {
+        if (value.startsWith(".")) {
+          throw createPluginSourceValidationError("Plugin relative import leaves its package");
+        }
         return conditions ? captureExecutableFile(input) : null;
       }
       captureFile(input);

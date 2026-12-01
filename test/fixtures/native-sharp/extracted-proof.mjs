@@ -31,15 +31,22 @@ fs.writeFileSync(
     configSchema: { type: "object", properties: {}, additionalProperties: false },
   }),
 );
+fs.writeFileSync(path.join(pluginRoot, "internal.mjs"), "export const internal = 7;\n");
+fs.mkdirSync(path.join(pluginRoot, "nested"));
+fs.writeFileSync(
+  path.join(pluginRoot, "nested", "inside.mjs"),
+  "import { internal } from '../internal.mjs'; export { internal };\n",
+);
 fs.writeFileSync(
   path.join(pluginRoot, "index.mjs"),
   `import sharp from 'sharp';
+import { internal } from './nested/inside.mjs';
 export default { id: '${pluginId}', register(api) {
   api.registerGatewayMethod('native-sharp-fixture.roundtrip', async ({ respond }) => {
     const jpeg = await sharp(Buffer.from('<svg width="2" height="2"><rect width="2" height="2" fill="red"/></svg>')).jpeg().toBuffer();
     const png = await sharp(jpeg).png().toBuffer();
     const metadata = await sharp(png).metadata();
-    respond(true, { format: metadata.format, width: metadata.width, vips: sharp.versions.vips });
+    respond(true, { format: metadata.format, width: metadata.width, vips: sharp.versions.vips, internal });
   });
 }};`,
 );
@@ -84,7 +91,7 @@ const response = await new Promise((resolve, reject) => {
     }),
   ).catch(reject);
 });
-assert.deepEqual(response, { format: "png", width: 2, vips: "8.18.7" });
+assert.deepEqual(response, { format: "png", width: 2, vips: "8.18.7", internal: 7 });
 
 const escapeId = "native-sharp-external-fixture";
 const escapeRoot = path.join(scratch, "escape-plugin");
@@ -151,7 +158,10 @@ assert.match(escapeFailure, /outside|leaves|escape|undeclared|not allowed|bounda
 const traversalId = "native-sharp-traversal-fixture";
 const traversalRoot = path.join(scratch, "traversal-plugin");
 fs.mkdirSync(traversalRoot, { recursive: true });
-fs.writeFileSync(path.join(scratch, "outside.mjs"), "export default 1;\n");
+const outside = path.join(scratch, "outside.mjs");
+fs.writeFileSync(outside, "export default 1;\n");
+assert.equal(fs.realpathSync(path.resolve(traversalRoot, "../outside.mjs")), fs.realpathSync(outside));
+assert.notEqual(fs.realpathSync(traversalRoot), fs.realpathSync(scratch));
 fs.writeFileSync(
   path.join(traversalRoot, "package.json"),
   JSON.stringify({
@@ -203,4 +213,4 @@ try {
 }
 assert.ok(traversalRejected, "package-relative traversal must not register a handler");
 assert.match(traversalFailure, /outside|leaves|escape|undeclared|not allowed|boundary/i);
-console.log("Extracted compiled loader: synthetic RPC and Sharp JPEG-to-PNG round-trip passed with libvips 8.18.7; source checkout unavailable; external node_modules and traversal imports rejected.");
+console.log("Extracted compiled loader: synthetic RPC and internal ../ relative import passed; Sharp JPEG-to-PNG round-trip passed with libvips 8.18.7; source checkout unavailable; external node_modules and package-escaping relative imports rejected.");
