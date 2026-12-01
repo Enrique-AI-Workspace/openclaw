@@ -91,7 +91,10 @@ it.skipIf(!sharpModules)("loads a synthetic Sharp plugin from a captured generat
       }
       fs.renameSync(root, state.path("source-unavailable"));
       const respond = await callFixtureGatewayMethod(handler, "native-sharp-fixture.roundtrip");
-      expect(respond).toHaveBeenCalledWith(true, { format: "png", width: 2, vips: "8.18.7" });
+      expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
+        true,
+        { format: "png", width: 2, vips: "8.18.7" },
+      ]);
     } finally {
       await disposePluginRegistryInstances(registry);
     }
@@ -116,7 +119,7 @@ it("preserves a synthetic non-native plugin's declared dependency capture", asyn
       path.join(root, "index.cjs"),
       "module.exports = require('fixture-dependency');\n",
     );
-    const artifact = capturePluginGenerationArtifact(root);
+    const artifact = capturePluginGenerationArtifact(root, path.join(root, "index.cjs"));
     try {
       expect(fs.readFileSync(artifact.resolve(path.join(root, "index.cjs")), "utf8")).toContain(
         "fixture-dependency",
