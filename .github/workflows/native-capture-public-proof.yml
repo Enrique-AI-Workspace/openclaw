@@ -75,7 +75,7 @@ jobs:
           df -h .
           free -h
           proof="${RUNNER_TEMP}/native-capture-extracted"
-          mkdir -p "$proof"
+          mkdir -p "$proof/installation"
           pnpm pack --ignore-scripts --pack-destination .artifacts/native-capture-proof 2>&1 | tee .artifacts/native-capture-proof/pack.log
           package_file=$(node -p "require('./package.json').name + '-' + require('./package.json').version + '.tgz'")
           package_tarball="$GITHUB_WORKSPACE/.artifacts/native-capture-proof/$package_file"
