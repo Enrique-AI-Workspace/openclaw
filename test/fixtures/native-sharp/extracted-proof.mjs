@@ -79,4 +79,118 @@ const response = await new Promise((resolve, reject) => {
   ).catch(reject);
 });
 assert.deepEqual(response, { format: "png", width: 2, vips: "8.18.7" });
-console.log("Extracted compiled loader: synthetic RPC registered and Sharp JPEG-to-PNG round-trip passed with libvips 8.18.7; plugin source unavailable.");
+
+const escapeId = "native-sharp-external-fixture";
+const escapeRoot = path.join(scratch, "escape-plugin");
+fs.mkdirSync(escapeRoot, { recursive: true });
+fs.writeFileSync(
+  path.join(escapeRoot, "package.json"),
+  JSON.stringify({
+    name: escapeId,
+    version: "1.0.0",
+    type: "module",
+    openclaw: { extensions: ["./index.mjs"] },
+    dependencies: { sharp: "0.35.5" },
+  }),
+);
+fs.writeFileSync(
+  path.join(escapeRoot, "openclaw.plugin.json"),
+  JSON.stringify({
+    id: escapeId,
+    configSchema: { type: "object", properties: {}, additionalProperties: false },
+  }),
+);
+const externalSharp = pathToFileURL(path.join(sharpModules, "sharp", "lib", "index.js")).href;
+assert.ok(fs.existsSync(path.join(sharpModules, "sharp", "lib", "index.js")));
+fs.writeFileSync(
+  path.join(escapeRoot, "index.mjs"),
+  `import sharp from ${JSON.stringify(externalSharp)};
+export default { id: '${escapeId}', register(api) {
+  api.registerGatewayMethod('native-sharp-external-fixture.escape', () => sharp.versions.vips);
+}};`,
+);
+let escapeRejected = false;
+let escapeFailure = "";
+try {
+  const escaped = loadOpenClawPlugins({
+    config: {
+      plugins: {
+        allow: [escapeId],
+        load: { paths: [escapeRoot] },
+        entries: { [escapeId]: { enabled: true } },
+        slots: { memory: "none" },
+      },
+    },
+    onlyPluginIds: [escapeId],
+    activate: false,
+    runtimeSideEffects: true,
+    throwOnLoadError: true,
+    cache: false,
+  });
+  const record = escaped.plugins.find((plugin) => plugin.id === escapeId);
+  escapeRejected =
+    record?.status !== "loaded" && !escaped.gatewayHandlers["native-sharp-external-fixture.escape"];
+  escapeFailure = String(record?.error ?? "");
+} catch (error) {
+  escapeRejected = true;
+  escapeFailure = String(error);
+}
+assert.ok(escapeRejected, "external node_modules import must not register a handler");
+assert.match(escapeFailure, /outside|leaves|escape|undeclared|not allowed|boundary/i);
+
+const traversalId = "native-sharp-traversal-fixture";
+const traversalRoot = path.join(scratch, "traversal-plugin");
+fs.mkdirSync(traversalRoot, { recursive: true });
+fs.writeFileSync(path.join(scratch, "outside.mjs"), "export default 1;\n");
+fs.writeFileSync(
+  path.join(traversalRoot, "package.json"),
+  JSON.stringify({
+    name: traversalId,
+    version: "1.0.0",
+    type: "module",
+    openclaw: { extensions: ["./index.mjs"] },
+  }),
+);
+fs.writeFileSync(
+  path.join(traversalRoot, "openclaw.plugin.json"),
+  JSON.stringify({
+    id: traversalId,
+    configSchema: { type: "object", properties: {}, additionalProperties: false },
+  }),
+);
+fs.writeFileSync(
+  path.join(traversalRoot, "index.mjs"),
+  `import value from '../outside.mjs';
+export default { id: '${traversalId}', register(api) {
+  api.registerGatewayMethod('native-sharp-traversal-fixture.escape', () => value);
+}};`,
+);
+let traversalRejected = false;
+let traversalFailure = "";
+try {
+  const escaped = loadOpenClawPlugins({
+    config: {
+      plugins: {
+        allow: [traversalId],
+        load: { paths: [traversalRoot] },
+        entries: { [traversalId]: { enabled: true } },
+        slots: { memory: "none" },
+      },
+    },
+    onlyPluginIds: [traversalId],
+    activate: false,
+    runtimeSideEffects: true,
+    throwOnLoadError: true,
+    cache: false,
+  });
+  const record = escaped.plugins.find((plugin) => plugin.id === traversalId);
+  traversalRejected =
+    record?.status !== "loaded" && !escaped.gatewayHandlers["native-sharp-traversal-fixture.escape"];
+  traversalFailure = String(record?.error ?? "");
+} catch (error) {
+  traversalRejected = true;
+  traversalFailure = String(error);
+}
+assert.ok(traversalRejected, "package-relative traversal must not register a handler");
+assert.match(traversalFailure, /outside|leaves|escape|undeclared|not allowed|boundary/i);
+console.log("Extracted compiled loader: synthetic RPC and Sharp JPEG-to-PNG round-trip passed with libvips 8.18.7; source checkout unavailable; external node_modules and traversal imports rejected.");
