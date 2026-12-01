@@ -24,6 +24,8 @@ import {
   pluginNativeNamespaceIsCurrent,
   pluginNativeNamespaceMemberPath,
   pluginNativeNamespaceMemberRelativePath,
+  selectPluginNativePackage,
+  sourceForPreparedNativeNamespace,
 } from "./plugin-native-namespace.js";
 import {
   admitPluginNativeRecoveryReference,
@@ -31,7 +33,6 @@ import {
   linkPluginNativeReference,
 } from "./plugin-native-reference.js";
 import { retainPluginNativeRoot } from "./plugin-native-root-lease.js";
-import { resolvePluginModulePackageRoot } from "./plugin-package-metadata-capture.js";
 import { getPluginSourceAdmissionPublisher } from "./plugin-source-admission-context.js";
 import type {
   PluginNativeArtifactFact,
@@ -249,7 +250,11 @@ export function createPluginNativeAdmission(
   const namespaceFor = (source: string) =>
     [...selected]
       .toSorted(([left], [right]) => right.length - left.length)
-      .find(([alias]) => isPathInside(alias, source));
+      .find(
+        ([alias, namespace]) =>
+          isPathInside(alias, source) &&
+          namespace.members[path.relative(namespace.sourceDirectory, source)] !== undefined,
+      );
   const resolvePreparedSource = (source: string) => {
     const file = files.get(path.resolve(source));
     if (file) {
@@ -274,28 +279,21 @@ export function createPluginNativeAdmission(
       ? {
           path: path.join(
             pluginNativeNamespaceDirectory(found[1]),
-            path.relative(found[0], path.resolve(source)),
+            path.relative(found[1].sourceDirectory, path.resolve(source)),
           ),
           boundary: pluginNativeNamespaceBoundary(found[1]),
         }
       : undefined;
   };
-  const sourceForPrepared = (filename: string) => {
-    for (const [alias, namespace] of selected) {
-      const root = pluginNativeNamespaceDirectory(namespace);
-      if (isPathInside(root, filename)) {
-        const relative = path.relative(root, filename);
-        return (!recovery && namespace.members[relative]?.source) || path.join(alias, relative);
-      }
-    }
-    return undefined;
-  };
+  const sourceForPrepared = (filename: string) =>
+    sourceForPreparedNativeNamespace(filename, selected, Boolean(recovery));
   const createNamespace = (
     sourceDirectory: string,
     boundary: string,
     managed: boolean,
     previous?: PluginNativeNamespaceFact,
     retainedRoot?: string,
+    selectedPackage?: string,
   ) => {
     const root = state.createRoot();
     state.roots.add(root);
@@ -310,6 +308,7 @@ export function createPluginNativeAdmission(
       managedRoots: [...state.managedRoots.keys()],
       capturedRoot: root.directory,
       outputRoot,
+      selectedPackage,
       inspectionRoots: [...new Set([boundary, ...(owner ? [owner.rootDir] : [])])],
       inspectedFiles: [owner?.source, owner?.setupSource, ...(entryFiles ?? [])].filter(
         (file): file is string => Boolean(file),
@@ -467,6 +466,8 @@ export function createPluginNativeAdmission(
           namespace.sourceDirectory,
           namespace.managed,
           namespace,
+          undefined,
+          namespace.selectedPackage,
         );
         // Inputs already captured from the old SDK namespace retain its freshly verified identities.
         priorNamespaces.add(namespace);
@@ -599,12 +600,14 @@ export function createPluginNativeAdmission(
         // Managed installs retain native names without copying bytes. Mutable checkouts get one
         // bounded namespace snapshot so old generations keep their native bytes after an edit.
         const admittedBoundary = tree?.[0] ?? boundary;
-        // Native loaders resolve companion libraries relative to the addon. Preserve its
-        // location within the owning package, alongside that package's dependencies.
-        const packageRoot = resolvePluginModulePackageRoot(resolvedSource);
-        alias = isPathInside(admittedBoundary, packageRoot)
-          ? packageRoot
-          : path.dirname(resolvedSource);
+        const selection = selectPluginNativePackage(
+          resolvedSource,
+          admittedBoundary,
+          rootDir,
+          tree?.[0],
+        );
+        alias = selection.alias;
+        const { selectedPackage, packageRoot, namespaceBoundary } = selection;
         const preferred = known && state.namespaces.get(known.namespace);
         const candidates = [
           ...new Set([
@@ -615,6 +618,7 @@ export function createPluginNativeAdmission(
         namespace = candidates.find((candidate) => {
           if (
             !isPathInside(candidate.sourceDirectory, alias) ||
+            candidate.selectedPackage !== selectedPackage ||
             candidate.managed !== managed ||
             (candidate.referenceRoot !== undefined &&
               (tree?.[1] !== "retained-npm" || candidate.referenceRoot !== tree[0]))
@@ -622,19 +626,20 @@ export function createPluginNativeAdmission(
             return false;
           }
           try {
-            return pluginNativeNamespaceIsCurrent(candidate, admittedBoundary, outputRoot);
+            return pluginNativeNamespaceIsCurrent(candidate, namespaceBoundary, outputRoot);
           } catch {
             return false;
           }
         });
         namespace ??= createNamespace(
           alias,
-          admittedBoundary,
+          namespaceBoundary,
           managed,
           undefined,
           tree?.[1] === "retained-npm" ? tree[0] : undefined,
+          selectedPackage,
         );
-        alias = namespace.sourceDirectory;
+        alias = selectedPackage ? packageRoot : namespace.sourceDirectory;
         selected.set(alias, namespace);
       } else if (recovered) {
         alias = [...selected].find(([, candidate]) => candidate === namespace)?.[0] ?? alias;

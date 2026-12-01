@@ -1,0 +1,41 @@
+name: Native capture resource preflight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  resources:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Report host resources and build-guard result
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch=$(uname -m)
+          cpus=$(nproc)
+          mem_total_kib=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+          mem_available_kib=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+          disk_available_kib=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}')
+          disk_total_kib=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $2}')
+          disk_guard_kib=$((18 * 1024 * 1024))
+          memory_guard_kib=$((10 * 1024 * 1024))
+          if (( disk_available_kib >= disk_guard_kib && mem_available_kib >= memory_guard_kib )); then
+            guard=PASS
+          else
+            guard=FAIL
+          fi
+          {
+            echo '## Native-capture resource preflight'
+            echo "- Runner: ${RUNNER_NAME} (${RUNNER_OS}/${RUNNER_ARCH}), architecture: ${arch}"
+            echo "- CPU: ${cpus} logical processors"
+            echo "- RAM: total ${mem_total_kib} KiB; available ${mem_available_kib} KiB"
+            echo "- Workspace disk: total ${disk_total_kib} KiB; free ${disk_available_kib} KiB"
+            echo "- Existing full-build guard: disk >= ${disk_guard_kib} KiB free and RAM >= ${memory_guard_kib} KiB available: **${guard}**"
+            echo '- No dependencies installed, build invoked, secrets read, or deployment performed.'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

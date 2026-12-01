@@ -1,0 +1,9 @@
+{
+  "name": "openclaw-native-sharp-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Synthetic native-capture regression fixture",
+  "dependencies": {
+    "sharp": "0.35.5"
+  }
+}

@@ -19,6 +19,8 @@ export const SourceAdmissionReceiptSchema = z.object({
     z.string(),
     z.object({
       sourceDirectory: z.string().min(1),
+      /** Selected package within a node_modules root; sibling dependencies retain their installed layout. */
+      selectedPackage: z.string().min(1).optional(),
       capturedRoot: z.string().min(1),
       managed: z.boolean(),
       /** Original immutable npm directory, retained by the install-generation owner. */

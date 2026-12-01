@@ -1,0 +1,85 @@
+name: Native capture public proof
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - name: Check out exact public source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Guard build resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h .
+          free -h
+          # Measured source/dependency footprints plus build, archive and headroom.
+          # The standard 14 GB disk runner is not assumed sufficient.
+          available_kib=$(df -Pk . | awk 'NR==2 {print $4}')
+          if (( available_kib < 18 * 1024 * 1024 )); then
+            echo "Need at least 18 GiB free disk before dependency installation; found $((available_kib / 1024 / 1024)) GiB." >&2
+            exit 1
+          fi
+          available_mib=$(free -m | awk '/^Mem:/ {print $7}')
+          if (( available_mib < 10000 )); then
+            echo "Need at least 10 GiB available RAM before build; found ${available_mib} MiB." >&2
+            exit 1
+          fi
+      - name: Set up patched Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.1
+      - name: Install exact package manager and frozen dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@12.15.0 --activate
+          node --version
+          pnpm --version
+          pnpm install --frozen-lockfile
+          npm ci --prefix test/fixtures/native-sharp --ignore-scripts --no-audit --no-fund
+          node -e "const s=require('./test/fixtures/native-sharp/node_modules/sharp'); if(s.versions.sharp!=='0.35.5'||s.versions.vips!=='8.18.7') throw Error('Unexpected native fixture versions')"
+      - name: Build and type-check
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .artifacts/native-capture-proof
+          pnpm build 2>&1 | tee .artifacts/native-capture-proof/build.log
+          pnpm tsgo:prod 2>&1 | tee .artifacts/native-capture-proof/types-prod.log
+          pnpm tsgo:test 2>&1 | tee .artifacts/native-capture-proof/types-test.log
+      - name: Native capture regressions
+        shell: bash
+        env:
+          OPENCLAW_TEST_SHARP_ROOT: ${{ github.workspace }}/test/fixtures/native-sharp/node_modules
+        run: |
+          set -euo pipefail
+          node scripts/run-vitest.mjs run src/plugins/plugin-native-namespace.test.ts src/plugins/plugin-native-generation-sharp.integration.test.ts 2>&1 | tee .artifacts/native-capture-proof/tests.log
+      - name: Seal compiled artifact and evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD > .artifacts/native-capture-proof/source-commit.txt
+          node --version > .artifacts/native-capture-proof/node-version.txt
+          pnpm --version > .artifacts/native-capture-proof/pnpm-version.txt
+          sha256sum pnpm-lock.yaml test/fixtures/native-sharp/package-lock.json > .artifacts/native-capture-proof/lockfiles.sha256
+          tar -czf .artifacts/native-capture-proof/openclaw-dist-linux-x64.tar.gz dist LICENSE
+          (cd .artifacts/native-capture-proof && sha256sum openclaw-dist-linux-x64.tar.gz > artifact.sha256)
+      - name: Upload proof
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-capture-linux-x64-${{ github.sha }}
+          path: .artifacts/native-capture-proof/
+          retention-days: 3
+          if-no-files-found: error

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,6 +17,165 @@ afterEach(() => vi.restoreAllMocks());
 const originalBytes = Buffer.from("unchanged native companion\n");
 const changedBytes = Buffer.from("different native companion\n");
 const modifiedAt = new Date("2020-01-01T00:00:00Z");
+
+it("retains a selected native package's declared sibling without capturing unrelated packages", () => {
+  const root = dirs.make("plugin-native-sibling-");
+  const modules = path.join(root, "node_modules");
+  const addon = path.join(modules, "@example", "addon");
+  const companion = path.join(modules, "@example", "companion");
+  const unrelated = path.join(modules, "@example", "unrelated");
+  for (const directory of [addon, companion, unrelated]) {
+    fs.mkdirSync(directory, { recursive: true });
+  }
+  fs.writeFileSync(
+    path.join(addon, "package.json"),
+    JSON.stringify({
+      name: "@example/addon",
+      dependencies: { "@example/companion": "1.0.0" },
+    }),
+  );
+  fs.writeFileSync(path.join(addon, "addon.node"), "native bytes");
+  fs.writeFileSync(
+    path.join(companion, "package.json"),
+    JSON.stringify({ name: "@example/companion" }),
+  );
+  fs.writeFileSync(path.join(companion, "lib.so"), "companion bytes");
+  fs.writeFileSync(
+    path.join(unrelated, "package.json"),
+    JSON.stringify({ name: "@example/unrelated" }),
+  );
+  fs.writeFileSync(path.join(unrelated, "secret.so"), "must not capture");
+  const capturedRoot = path.join(root, "capture");
+  fs.mkdirSync(capturedRoot);
+  const { fact } = capturePluginNativeNamespace({
+    sourceDirectory: modules,
+    boundary: root,
+    capturedRoot,
+    managed: false,
+    copyOnly: true,
+    selectedPackage: "@example/addon",
+  });
+  finishPluginNativeNamespace(fact);
+  expect(
+    fs.readFileSync(
+      path.join(capturedRoot, "content", "node_modules", "@example", "companion", "lib.so"),
+      "utf8",
+    ),
+  ).toBe("companion bytes");
+  expect(
+    fs.existsSync(path.join(capturedRoot, "content", "node_modules", "@example", "unrelated")),
+  ).toBe(false);
+  expect(pluginNativeNamespaceIsCurrent(fact, root)).toBe(true);
+  expect(() =>
+    capturePluginNativeNamespace({
+      sourceDirectory: modules,
+      boundary: root,
+      capturedRoot: path.join(root, "bad"),
+      managed: false,
+      copyOnly: true,
+      selectedPackage: "../unrelated",
+    }),
+  ).toThrow(/Invalid native package selection/);
+});
+
+const installedSharpRoot = process.env.OPENCLAW_TEST_SHARP_ROOT;
+it.skipIf(!installedSharpRoot)(
+  "loads the installed Sharp 0.35.5/libvips 8.18.7 from a captured generation after source removal",
+  () => {
+    const root = dirs.make("plugin-native-sharp-");
+    const modules = path.join(root, "source", "node_modules");
+    const capturedRoot = path.join(root, "capture");
+    fs.mkdirSync(modules, { recursive: true });
+    fs.mkdirSync(capturedRoot);
+    for (const name of [
+      "sharp",
+      "@img/sharp-linux-x64",
+      "@img/sharp-libvips-linux-x64",
+      "@img/colour",
+      "detect-libc",
+      "semver",
+    ]) {
+      fs.cpSync(path.join(installedSharpRoot!, name), path.join(modules, name), {
+        recursive: true,
+      });
+    }
+    const probe = (entry: string, decode: boolean) =>
+      JSON.parse(
+        execFileSync(
+          process.execPath,
+          [
+            "-e",
+            `
+    const { createRequire } = require('node:module');
+    const sharp = createRequire(process.argv[1])('sharp');
+    (async () => {
+      let result = { sharp: sharp.versions.sharp, vips: sharp.versions.vips };
+      if (process.argv[2] === 'decode') {
+        const jpeg = await sharp(Buffer.from('<svg width="2" height="2"><rect width="2" height="2" fill="red"/></svg>')).jpeg().toBuffer();
+        const png = await sharp(jpeg).png().toBuffer();
+        result = { ...result, ...(await sharp(png).metadata()) };
+      }
+      console.log(JSON.stringify(result));
+    })().catch((error) => { console.error(error); process.exitCode = 1; });
+  `,
+            entry,
+            decode ? "decode" : "load",
+          ],
+          { encoding: "utf8" },
+        ),
+      );
+    expect(probe(path.join(root, "source", "entry.cjs"), false)).toMatchObject({
+      sharp: "0.35.5",
+      vips: "8.18.7",
+    });
+    const { fact } = capturePluginNativeNamespace({
+      sourceDirectory: modules,
+      boundary: path.dirname(modules),
+      capturedRoot,
+      managed: false,
+      copyOnly: true,
+      selectedPackage: "@img/sharp-linux-x64",
+    });
+    finishPluginNativeNamespace(fact);
+    for (const name of ["sharp", "@img/colour", "detect-libc", "semver"]) {
+      fs.cpSync(
+        path.join(modules, name),
+        path.join(capturedRoot, "content", "node_modules", name),
+        { recursive: true },
+      );
+    }
+    fs.renameSync(path.join(root, "source"), path.join(root, "source-unavailable"));
+    expect(probe(path.join(capturedRoot, "content", "entry.cjs"), true)).toMatchObject({
+      sharp: "0.35.5",
+      vips: "8.18.7",
+      format: "png",
+      width: 2,
+    });
+  },
+);
+
+it("rejects a declared native dependency that escapes the package boundary", () => {
+  const root = dirs.make("plugin-native-escape-");
+  const modules = path.join(root, "node_modules");
+  const addon = path.join(modules, "addon");
+  const outside = dirs.make("plugin-native-unadmitted-");
+  fs.mkdirSync(addon, { recursive: true });
+  fs.writeFileSync(path.join(addon, "package.json"), JSON.stringify({ name: "addon" }));
+  fs.writeFileSync(path.join(outside, "secret.so"), "unadmitted");
+  fs.symlinkSync(path.join(outside, "secret.so"), path.join(addon, "secret.so"));
+  const capturedRoot = path.join(root, "capture");
+  fs.mkdirSync(capturedRoot);
+  expect(() =>
+    capturePluginNativeNamespace({
+      sourceDirectory: modules,
+      boundary: root,
+      capturedRoot,
+      managed: false,
+      copyOnly: true,
+      selectedPackage: "addon",
+    }),
+  ).toThrow(/leaves its package/);
+});
 
 it.each([
   { recapture: false, swap: false },

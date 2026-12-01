@@ -30,6 +30,44 @@ type NamespaceMember = {
 // Membership and source paths stay fixed; admission only updates identities and digests.
 const nativeSourceMembers = new WeakMap<PluginNativeNamespaceFact, Map<string, string>>();
 
+/** Preserve a native addon's node_modules position only within an admitted dependency tree. */
+export function selectPluginNativePackage(
+  source: string,
+  admittedBoundary: string,
+  pluginRoot: string,
+  managedRoot?: string,
+) {
+  const packageRoot = resolvePluginModulePackageRoot(source);
+  const packageAlias = isPathInside(admittedBoundary, packageRoot)
+    ? packageRoot
+    : path.dirname(source);
+  let modulesRoot = packageAlias;
+  while (
+    path.basename(modulesRoot) !== "node_modules" &&
+    modulesRoot !== path.dirname(modulesRoot)
+  ) {
+    modulesRoot = path.dirname(modulesRoot);
+  }
+  const packageSelection =
+    path.basename(modulesRoot) === "node_modules"
+      ? path.relative(modulesRoot, packageAlias).split(path.sep).join("/")
+      : undefined;
+  const selectedPackage =
+    packageSelection &&
+    /^(?:@[^/]+\/)?[^/]+$/.test(packageSelection) &&
+    isPathInside(admittedBoundary, packageRoot) &&
+    (isPathInside(pluginRoot, modulesRoot) ||
+      Boolean(managedRoot && isPathInside(managedRoot, modulesRoot)))
+      ? packageSelection
+      : undefined;
+  return {
+    packageRoot,
+    selectedPackage,
+    alias: selectedPackage ? modulesRoot : packageAlias,
+    namespaceBoundary: selectedPackage ? modulesRoot : admittedBoundary,
+  };
+}
+
 export function nativeMemberForSource(namespace: PluginNativeNamespaceFact, source: string) {
   const relative = path.relative(namespace.sourceDirectory, source);
   // A file alias can be visited before its real pathname. The binary's real parent owns
@@ -51,16 +89,35 @@ export function nativeMemberForSource(namespace: PluginNativeNamespaceFact, sour
 }
 
 export const pluginNativeNamespaceDirectory = (fact: PluginNativeNamespaceFact) =>
-  fact.referenceRoot ? fact.sourceDirectory : path.join(fact.capturedRoot, "content");
+  fact.referenceRoot
+    ? fact.sourceDirectory
+    : path.join(fact.capturedRoot, "content", ...(fact.selectedPackage ? ["node_modules"] : []));
 export const pluginNativeNamespaceBoundary = (fact: PluginNativeNamespaceFact) =>
   fact.referenceRoot ?? fact.capturedRoot;
+export function sourceForPreparedNativeNamespace(
+  filename: string,
+  selected: ReadonlyMap<string, PluginNativeNamespaceFact>,
+  recovery: boolean,
+) {
+  for (const [, namespace] of selected) {
+    const root = pluginNativeNamespaceDirectory(namespace);
+    if (isPathInside(root, filename)) {
+      const relative = path.relative(root, filename);
+      return (
+        (!recovery && namespace.members[relative]?.source) ||
+        path.join(namespace.sourceDirectory, relative)
+      );
+    }
+  }
+  return undefined;
+}
 export const pluginNativeNamespaceMemberPath = (
   fact: PluginNativeNamespaceFact,
   relative: string,
 ) =>
   fact.referenceRoot
     ? fact.members[relative]!.source
-    : path.join(fact.capturedRoot, "content", relative);
+    : path.join(pluginNativeNamespaceDirectory(fact), relative);
 
 export const pluginNativeNamespaceMemberRelativePath = (
   fact: PluginNativeNamespaceFact,
@@ -124,7 +181,16 @@ function inspectDirectory(
   boundary: string,
   outputRoot?: string,
   sourceDependencies = true,
+  selectedPackage?: string,
 ) {
+  if (
+    selectedPackage &&
+    (path.isAbsolute(selectedPackage) ||
+      selectedPackage.split("/").some((part) => !part || part === "." || part === "..") ||
+      !/^(?:@[^/]+\/)?[^/]+$/.test(selectedPackage))
+  ) {
+    throw new Error("Invalid native package selection");
+  }
   const members = new Map<string, NamespaceMember>();
   const directories = new Map<string, string>();
   const ancestors = new Set<string>();
@@ -163,7 +229,16 @@ function inspectDirectory(
       }
       directories.set(source, relative);
       ancestors.add(source);
-      for (const name of fs.readdirSync(source).toSorted()) {
+      const selectedParts = selectedPackage?.split("/");
+      const selectedChild =
+        sourceDependencies &&
+        selectedParts &&
+        (relative === ""
+          ? selectedParts[0]
+          : relative === selectedParts[0]
+            ? selectedParts[1]
+            : undefined);
+      for (const name of selectedChild ? [selectedChild] : fs.readdirSync(source).toSorted()) {
         if (isPluginSourceEntry(name)) {
           visit(path.join(source, name), path.join(relative, name), packageBoundary);
         }
@@ -173,7 +248,11 @@ function inspectDirectory(
           ? source
           : resolvePluginModulePackageRoot(path.join(source, "native-companion.cjs"));
         const manifestFile = path.join(root, "package.json");
-        if (isPathInside(packageBoundary, root) && fs.existsSync(manifestFile)) {
+        if (
+          (!selectedPackage || relative) &&
+          isPathInside(packageBoundary, root) &&
+          fs.existsSync(manifestFile)
+        ) {
           // Use the generation owner's declared dependency selection, each with its own boundary.
           // Only the namespace package and admitted dependencies are selected scopes; other nested
           // manifests resolve what is installed, and Node reports a truly missing import at load.
@@ -184,9 +263,15 @@ function inspectDirectory(
             references: new Map(),
             resolve,
             capture(name, dependency) {
+              const sibling =
+                selectedPackage &&
+                dependency.lookupDirectory === path.dirname(directory) &&
+                isPathInside(directory, dependency.root);
               visit(
                 dependency.root,
-                path.join(relative, "node_modules", name),
+                sibling
+                  ? path.relative(directory, dependency.root)
+                  : path.join(relative, "node_modules", name),
                 dependency.root,
                 true,
               );
@@ -216,7 +301,8 @@ function inspectDirectory(
       ancestors.delete(source);
     }
   };
-  visit(directory, "", boundary);
+  // Select only the native package and its declared dependency closure, not every sibling.
+  visit(directory, "", boundary, Boolean(selectedPackage));
   return members;
 }
 
@@ -226,12 +312,19 @@ export function pluginNativeNamespaceIsCurrent(
   boundary: string,
   outputRoot?: string,
 ): boolean {
-  const source = inspectDirectory(fact.sourceDirectory, boundary, outputRoot);
+  const source = inspectDirectory(
+    fact.sourceDirectory,
+    boundary,
+    outputRoot,
+    true,
+    fact.selectedPackage,
+  );
   const captured = inspectDirectory(
     pluginNativeNamespaceDirectory(fact),
     pluginNativeNamespaceBoundary(fact),
     fact.referenceRoot ? outputRoot : undefined,
     Boolean(fact.referenceRoot),
+    fact.referenceRoot ? fact.selectedPackage : undefined,
   );
   return (
     source.size === Object.keys(fact.members).length &&
@@ -255,6 +348,7 @@ export function capturePluginNativeNamespace(params: {
   managed: boolean;
   copyOnly: boolean;
   outputRoot?: string;
+  selectedPackage?: string;
   previous?: PluginNativeNamespaceFact;
   inspectionRoots?: readonly string[];
   inspectedFiles?: readonly string[];
@@ -262,6 +356,7 @@ export function capturePluginNativeNamespace(params: {
   managedRoots?: readonly string[];
 }) {
   const { sourceDirectory, boundary, capturedRoot, managed, outputRoot, previous } = params;
+  const selectedPackage = previous?.selectedPackage ?? params.selectedPackage;
   const from = previous ? pluginNativeNamespaceDirectory(previous) : sourceDirectory;
   const fromBoundary = previous ? pluginNativeNamespaceBoundary(previous) : boundary;
   const before = inspectDirectory(
@@ -269,6 +364,7 @@ export function capturePluginNativeNamespace(params: {
     fromBoundary,
     previous ? undefined : outputRoot,
     !previous || Boolean(previous.referenceRoot),
+    selectedPackage,
   );
   const inspectedEntries = [...before.values()].map((member) => ({
     path: member.source,
@@ -291,7 +387,11 @@ export function capturePluginNativeNamespace(params: {
       boundaryFiles.add(fs.realpathSync(filename));
     }
   }
-  const directory = path.join(capturedRoot, "content");
+  const directory = path.join(
+    capturedRoot,
+    "content",
+    ...(selectedPackage ? ["node_modules"] : []),
+  );
   const linkedSources = new Set<string>();
   const captureDevice = fs.statSync(capturedRoot, { bigint: true }).dev;
   let referenceRoot: string | undefined;
@@ -371,12 +471,14 @@ export function capturePluginNativeNamespace(params: {
     fromBoundary,
     previous ? undefined : outputRoot,
     !previous || Boolean(previous.referenceRoot),
+    selectedPackage,
   );
   const captured = inspectDirectory(
     referenceRoot ? sourceDirectory : directory,
     referenceRoot ?? capturedRoot,
     referenceRoot ? outputRoot : undefined,
     Boolean(referenceRoot),
+    referenceRoot ? selectedPackage : undefined,
   );
   if (
     before.size !== after.size ||
@@ -427,6 +529,7 @@ export function capturePluginNativeNamespace(params: {
     sourceDirectory,
     capturedRoot,
     managed,
+    ...(selectedPackage ? { selectedPackage } : {}),
     ...(referenceRoot ? { referenceRoot } : {}),
     members: Object.fromEntries(
       [...after].map(([relative, member]) => {
