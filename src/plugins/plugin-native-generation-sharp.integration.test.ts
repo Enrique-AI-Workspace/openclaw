@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createJiti } from "jiti";
 import { expect, it } from "vitest";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { callFixtureGatewayMethod } from "./loader-fixture-builders.test-support.js";
@@ -119,16 +120,18 @@ it("preserves a synthetic non-native plugin's declared dependency capture", asyn
       path.join(root, "index.cjs"),
       "module.exports = require('fixture-dependency');\n",
     );
-    const artifact = capturePluginGenerationArtifact(root, path.join(root, "index.cjs"));
+    const entry = path.join(root, "index.cjs");
+    const artifact = capturePluginGenerationArtifact(root, entry);
     try {
-      expect(fs.readFileSync(artifact.resolve(path.join(root, "index.cjs")), "utf8")).toContain(
-        "fixture-dependency",
-      );
-      expect(
-        fs.readFileSync(artifact.resolve(path.join(dependency, "index.cjs")), "utf8"),
-      ).toContain("value: 7");
+      const capturedEntry = artifact.resolve(entry);
+      expect(fs.readFileSync(capturedEntry, "utf8")).toContain("fixture-dependency");
       fs.renameSync(root, state.path("js-source-unavailable"));
-      expect(fs.existsSync(artifact.resolve(path.join(dependency, "index.cjs")))).toBe(true);
+      const load = createJiti(artifact.rootDir, {
+        fsCache: false,
+        moduleCache: false,
+        tryNative: false,
+      });
+      expect((load(capturedEntry) as { value: number }).value).toBe(7);
     } finally {
       await artifact.disposeAsync();
     }
