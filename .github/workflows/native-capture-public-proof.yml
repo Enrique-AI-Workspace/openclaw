@@ -59,6 +59,8 @@ jobs:
           pnpm build 2>&1 | tee .artifacts/native-capture-proof/build.log
           pnpm tsgo:prod 2>&1 | tee .artifacts/native-capture-proof/types-prod.log
           pnpm tsgo:test 2>&1 | tee .artifacts/native-capture-proof/types-test.log
+          df -h .
+          free -h
       - name: Native capture regressions
         shell: bash
         env:
@@ -66,6 +68,34 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/run-vitest.mjs run src/plugins/plugin-native-namespace.test.ts src/plugins/plugin-native-generation-sharp.integration.test.ts 2>&1 | tee .artifacts/native-capture-proof/tests.log
+      - name: Extracted compiled-runtime proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h .
+          free -h
+          proof="${RUNNER_TEMP}/native-capture-extracted"
+          mkdir -p "$proof"
+          pnpm --filter openclaw deploy --legacy --prod "$proof/package" 2>&1 | tee .artifacts/native-capture-proof/deploy-package.log
+          test -f "$proof/package/dist/plugins/loader.js"
+          cp -a test/fixtures/native-sharp/node_modules "$proof/sharp-modules"
+          cp test/fixtures/native-sharp/extracted-proof.mjs "$proof/extracted-proof.mjs"
+          source_root="$GITHUB_WORKSPACE"
+          hidden="${RUNNER_TEMP}/openclaw-source-hidden-${GITHUB_RUN_ID}"
+          restore_source() { if test -d "$hidden"; then mv "$hidden" "$source_root"; fi; }
+          trap restore_source EXIT
+          mv "$source_root" "$hidden"
+          cd "$proof"
+          if ! node extracted-proof.mjs "$proof/package" "$proof/sharp-modules" > "$proof/result.log" 2>&1; then
+            restore_source
+            cat "$proof/result.log" | tee "$source_root/.artifacts/native-capture-proof/extracted-proof.log"
+            exit 1
+          fi
+          restore_source
+          trap - EXIT
+          cat "$proof/result.log" | tee "$source_root/.artifacts/native-capture-proof/extracted-proof.log"
+          df -h .
+          free -h
       - name: Seal compiled artifact and evidence
         shell: bash
         run: |
@@ -74,12 +104,17 @@ jobs:
           node --version > .artifacts/native-capture-proof/node-version.txt
           pnpm --version > .artifacts/native-capture-proof/pnpm-version.txt
           sha256sum pnpm-lock.yaml test/fixtures/native-sharp/package-lock.json > .artifacts/native-capture-proof/lockfiles.sha256
-          tar -czf .artifacts/native-capture-proof/openclaw-dist-linux-x64.tar.gz dist LICENSE
-          (cd .artifacts/native-capture-proof && sha256sum openclaw-dist-linux-x64.tar.gz > artifact.sha256)
+          npm pack --ignore-scripts --json --pack-destination .artifacts/native-capture-proof > .artifacts/native-capture-proof/pack.json
+          package_file=$(jq -r '.[0].filename' .artifacts/native-capture-proof/pack.json)
+          test -f ".artifacts/native-capture-proof/$package_file"
+          (cd .artifacts/native-capture-proof && sha256sum "$package_file" > artifact.sha256)
+          df -h .
+          free -h
       - name: Upload proof
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-capture-linux-x64-${{ github.sha }}
           path: .artifacts/native-capture-proof/
           retention-days: 3
-          if-no-files-found: error
+          if-no-files-found: warn

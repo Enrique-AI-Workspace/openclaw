@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { callFixtureGatewayMethod } from "./loader-fixture-builders.test-support.js";
 import { loadOpenClawPlugins } from "./loader.js";
 import { capturePluginGenerationArtifact } from "./plugin-generation-artifact.js";
 import { createPluginNativeAdmission } from "./plugin-native-admission.js";
@@ -85,9 +86,11 @@ it.skipIf(!sharpModules)("loads a synthetic Sharp plugin from a captured generat
       expect(registry.plugins).toContainEqual(expect.objectContaining({ id, status: "loaded" }));
       const handler = registry.gatewayHandlers["native-sharp-fixture.roundtrip"];
       expect(handler).toBeTypeOf("function");
+      if (!handler) {
+        throw new Error("missing native-sharp-fixture.roundtrip gateway handler");
+      }
       fs.renameSync(root, state.path("source-unavailable"));
-      const respond = vi.fn();
-      await handler({ respond } as Parameters<typeof handler>[0]);
+      const respond = await callFixtureGatewayMethod(handler, "native-sharp-fixture.roundtrip");
       expect(respond).toHaveBeenCalledWith(true, { format: "png", width: 2, vips: "8.18.7" });
     } finally {
       await disposePluginRegistryInstances(registry);
