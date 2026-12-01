@@ -76,8 +76,15 @@ jobs:
           free -h
           proof="${RUNNER_TEMP}/native-capture-extracted"
           mkdir -p "$proof"
-          pnpm --filter openclaw deploy --legacy --prod "$proof/package" 2>&1 | tee .artifacts/native-capture-proof/deploy-package.log
-          test -f "$proof/package/dist/plugins/loader.js"
+          pnpm pack --ignore-scripts --pack-destination .artifacts/native-capture-proof 2>&1 | tee .artifacts/native-capture-proof/pack.log
+          package_file=$(node -p "require('./package.json').name + '-' + require('./package.json').version + '.tgz'")
+          package_tarball="$GITHUB_WORKSPACE/.artifacts/native-capture-proof/$package_file"
+          test -f "$package_tarball"
+          npm install --package-lock-only --prefix "$proof/installation" --omit=dev --ignore-scripts --no-audit --no-fund "$package_tarball" 2>&1 | tee .artifacts/native-capture-proof/resolve-package.log
+          npm ci --prefix "$proof/installation" --omit=dev --ignore-scripts --no-audit --no-fund 2>&1 | tee .artifacts/native-capture-proof/install-package.log
+          package_root="$proof/installation/node_modules/openclaw"
+          test -f "$package_root/dist/plugins/loader.js"
+          cp "$proof/installation/package-lock.json" .artifacts/native-capture-proof/extracted-package-lock.json
           cp -a test/fixtures/native-sharp/node_modules "$proof/sharp-modules"
           cp test/fixtures/native-sharp/extracted-proof.mjs "$proof/extracted-proof.mjs"
           source_root="$GITHUB_WORKSPACE"
@@ -86,7 +93,7 @@ jobs:
           trap restore_source EXIT
           mv "$source_root" "$hidden"
           cd "$proof"
-          if ! node extracted-proof.mjs "$proof/package" "$proof/sharp-modules" > "$proof/result.log" 2>&1; then
+          if ! node extracted-proof.mjs "$package_root" "$proof/sharp-modules" > "$proof/result.log" 2>&1; then
             restore_source
             cat "$proof/result.log" | tee "$source_root/.artifacts/native-capture-proof/extracted-proof.log"
             exit 1
@@ -103,9 +110,9 @@ jobs:
           git rev-parse HEAD > .artifacts/native-capture-proof/source-commit.txt
           node --version > .artifacts/native-capture-proof/node-version.txt
           pnpm --version > .artifacts/native-capture-proof/pnpm-version.txt
-          sha256sum pnpm-lock.yaml test/fixtures/native-sharp/package-lock.json > .artifacts/native-capture-proof/lockfiles.sha256
-          npm pack --ignore-scripts --json --pack-destination .artifacts/native-capture-proof > .artifacts/native-capture-proof/pack.json
-          package_file=$(jq -r '.[0].filename' .artifacts/native-capture-proof/pack.json)
+          npm --version > .artifacts/native-capture-proof/npm-version.txt
+          sha256sum pnpm-lock.yaml test/fixtures/native-sharp/package-lock.json .artifacts/native-capture-proof/extracted-package-lock.json > .artifacts/native-capture-proof/lockfiles.sha256
+          package_file=$(node -p "require('./package.json').name + '-' + require('./package.json').version + '.tgz'")
           test -f ".artifacts/native-capture-proof/$package_file"
           (cd .artifacts/native-capture-proof && sha256sum "$package_file" > artifact.sha256)
           df -h .
