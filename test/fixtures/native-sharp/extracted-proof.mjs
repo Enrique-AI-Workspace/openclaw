@@ -21,7 +21,11 @@ fs.writeFileSync(
     version: "1.0.0",
     type: "module",
     openclaw: { extensions: ["./index.mjs"] },
-    dependencies: { sharp: "0.35.5" },
+    dependencies: {
+      sharp: "0.35.5",
+      "native-fixture-left": "1.0.0",
+      "native-fixture-right": "1.0.0",
+    },
   }),
 );
 fs.writeFileSync(
@@ -37,16 +41,76 @@ fs.writeFileSync(
   path.join(pluginRoot, "nested", "inside.mjs"),
   "import { internal } from '../internal.mjs'; export { internal };\n",
 );
+
+// A real native Sharp package reaches the same hoisted dependency twice. The
+// original capture replaced that dependency's canonical directory with a self-link.
+// Only these synthetic copies are changed; the installed runtime and fixture
+// source are untouched. No dependency download or synthetic native binary is used.
+const fixtureModules = path.join(pluginRoot, "node_modules");
+for (const name of ["native-fixture-left", "native-fixture-right", "native-fixture-shared"]) {
+  const directory = path.join(fixtureModules, name);
+  assert.ok(!fs.existsSync(directory), "synthetic dependency must not replace an existing package");
+  fs.mkdirSync(directory);
+  fs.writeFileSync(
+    path.join(directory, "package.json"),
+    JSON.stringify({
+      name,
+      version: "1.0.0",
+      type: "commonjs",
+      main: "index.cjs",
+      dependencies: name === "native-fixture-shared" ? {} : { "native-fixture-shared": "1.0.0" },
+    }),
+  );
+  fs.writeFileSync(path.join(directory, "LICENSE"), "Synthetic native capture regression fixture\n");
+  fs.writeFileSync(
+    path.join(directory, "index.cjs"),
+    name === "native-fixture-shared"
+      ? "module.exports = { marker: 'synthetic-shared-dependency' };\n"
+      : "module.exports = require('native-fixture-shared');\n",
+  );
+}
+const nativeSharpManifest = path.join(fixtureModules, "@img", "sharp-linux-x64", "package.json");
+assert.ok(fs.lstatSync(nativeSharpManifest).isFile(), "expected the real Linux x64 native Sharp package");
+assert.ok(
+  fs.realpathSync(nativeSharpManifest).startsWith(fs.realpathSync(pluginRoot) + path.sep),
+  "the modified native manifest must belong to the synthetic plugin copy",
+);
+const originalNativeManifest = path.join(sharpModules, "@img", "sharp-linux-x64", "package.json");
+const copiedNativeStat = fs.statSync(nativeSharpManifest, { bigint: true });
+const originalNativeStat = fs.statSync(originalNativeManifest, { bigint: true });
+assert.ok(
+  copiedNativeStat.dev !== originalNativeStat.dev || copiedNativeStat.ino !== originalNativeStat.ino,
+  "the native manifest copy must not share its inode with the original fixture",
+);
+const nativeSharpPackage = JSON.parse(fs.readFileSync(nativeSharpManifest, "utf8"));
+assert.equal(nativeSharpPackage.name, "@img/sharp-linux-x64");
+assert.equal(nativeSharpPackage.version, "0.35.5");
+for (const name of ["native-fixture-left", "native-fixture-right"]) {
+  assert.ok(
+    !Object.hasOwn(nativeSharpPackage.dependencies ?? {}, name),
+    "synthetic dependency must not replace a declared native dependency",
+  );
+}
+nativeSharpPackage.dependencies = {
+  ...nativeSharpPackage.dependencies,
+  "native-fixture-left": "1.0.0",
+  "native-fixture-right": "1.0.0",
+};
+fs.writeFileSync(nativeSharpManifest, JSON.stringify(nativeSharpPackage));
+
 fs.writeFileSync(
   path.join(pluginRoot, "index.mjs"),
   `import sharp from 'sharp';
+import left from 'native-fixture-left';
+import right from 'native-fixture-right';
 import { internal } from './nested/inside.mjs';
 export default { id: '${pluginId}', register(api) {
   api.registerGatewayMethod('native-sharp-fixture.roundtrip', async ({ respond }) => {
     const jpeg = await sharp(Buffer.from('<svg width="2" height="2"><rect width="2" height="2" fill="red"/></svg>')).jpeg().toBuffer();
     const png = await sharp(jpeg).png().toBuffer();
     const metadata = await sharp(png).metadata();
-    respond(true, { format: metadata.format, width: metadata.width, vips: sharp.versions.vips, internal });
+    const shared = left.marker === 'synthetic-shared-dependency' && right.marker === left.marker;
+    respond(true, { format: metadata.format, width: metadata.width, vips: sharp.versions.vips, internal, shared });
   });
 }};`,
 );
@@ -91,7 +155,7 @@ const response = await new Promise((resolve, reject) => {
     }),
   ).catch(reject);
 });
-assert.deepEqual(response, { format: "png", width: 2, vips: "8.18.7", internal: 7 });
+assert.deepEqual(response, { format: "png", width: 2, vips: "8.18.7", internal: 7, shared: true });
 
 const escapeId = "native-sharp-external-fixture";
 const escapeRoot = path.join(scratch, "escape-plugin");
@@ -213,4 +277,4 @@ try {
 }
 assert.ok(traversalRejected, "package-relative traversal must not register a handler");
 assert.match(traversalFailure, /outside|leaves|escape|undeclared|not allowed|boundary/i);
-console.log("Extracted compiled loader: synthetic RPC and internal ../ relative import passed; Sharp JPEG-to-PNG round-trip passed with libvips 8.18.7; source checkout unavailable; external node_modules and package-escaping relative imports rejected.");
+console.log("Extracted compiled loader: synthetic RPC and internal ../ relative import passed; real native Sharp dependency closure with a shared hoisted dependency passed; shared fixture imports survived source removal; Sharp JPEG-to-PNG round-trip passed with libvips 8.18.7; source checkout unavailable; external node_modules and package-escaping relative imports rejected.");

@@ -67,7 +67,7 @@ jobs:
           OPENCLAW_TEST_SHARP_ROOT: ${{ github.workspace }}/test/fixtures/native-sharp/node_modules
         run: |
           set -euo pipefail
-          node scripts/run-vitest.mjs run src/plugins/plugin-native-namespace.test.ts src/plugins/plugin-native-generation-sharp.integration.test.ts 2>&1 | tee .artifacts/native-capture-proof/tests.log
+          node scripts/run-vitest.mjs run src/plugins/plugin-native-namespace.test.ts src/plugins/plugin-native-namespace-shared-dependencies.test.ts src/plugins/plugin-native-generation-sharp.integration.test.ts 2>&1 | tee .artifacts/native-capture-proof/tests.log
       - name: Extracted compiled-runtime proof
         shell: bash
         run: |

@@ -216,6 +216,21 @@ function inspectDirectory(
     if (sourceDependencies && !admittedDependency && ancestors.has(source)) {
       throw new Error(`Native plugin companions contain a directory cycle: ${filename}`);
     }
+    if (linkTo === relative) {
+      const existing = members.get(relative);
+      if (
+        !existing ||
+        existing.source !== source ||
+        existing.boundary !== packageBoundary ||
+        existing.identity !== pluginSourceStatIdentity(stat) ||
+        existing.linkTo !== undefined
+      ) {
+        throw new Error("Native plugin canonical destination changed during inspection");
+      }
+      // A shared dependency can revisit its canonical destination. Keep the
+      // original directory and descendants instead of replacing it with a self-link.
+      return;
+    }
     members.set(relative, {
       source,
       identity: pluginSourceStatIdentity(stat),
